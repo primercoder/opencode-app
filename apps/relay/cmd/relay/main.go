@@ -21,7 +21,7 @@ import (
 	"ocremote/relay/internal/relay"
 )
 
-const version = "1.0.6"
+const version = "1.0.7"
 
 func main() {
 	var err error
@@ -111,6 +111,8 @@ Service examples:
 Background examples:
   ocremote-relay --daemon          # start detached
   ocremote-relay stop              # graceful stop
+  # When a relay is already running, serving flags update that process and
+  # are applied by a self-reload (for example: --listen or --max-hosts).
   # Foreground stays the default: systemd, containers and "service install"
   # units run the relay in the foreground and own restart/autostart.
 
@@ -354,6 +356,23 @@ func runServe(args []string) error {
 	if err := cfg.validate(); err != nil {
 		return err
 	}
+	// A second invocation with serving flags is a live reconfiguration request.
+	// Persist first, then ask the existing process to re-exec itself from the
+	// saved config. This keeps the singleton process and its service ownership.
+	if cfg.explicitAny() && !cfg.daemonized {
+		if data, readErr := os.ReadFile(pidFilePath(cfg.dataDir)); readErr == nil {
+			if pid, parseErr := strconv.Atoi(strings.TrimSpace(string(data))); parseErr == nil && pidAlive(pid) && pid != os.Getpid() {
+				if saveErr := cfg.saveFileConfig(); saveErr != nil {
+					return fmt.Errorf("save config: %w", saveErr)
+				}
+				if signalErr := syscall.Kill(pid, syscall.SIGHUP); signalErr != nil {
+					return fmt.Errorf("reload relay (pid %d): %w", pid, signalErr)
+				}
+				fmt.Printf("ocremote-relay configuration updated (pid %d)\n", pid)
+				return nil
+			}
+		}
+	}
 	// The daemonized child must never daemonize again.
 	if cfg.daemon && !cfg.daemonized {
 		return daemonize(cfg)
@@ -447,6 +466,22 @@ func runServe(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+	go func() {
+		<-hup
+		// Replacing the process preserves the pid file, service ownership, and
+		// foreground/daemon mode while reopening the requested listen address.
+		exe, resolveErr := os.Executable()
+		if resolveErr != nil {
+			slog.Error("resolve relay executable for reload", "error", resolveErr)
+			return
+		}
+		if execErr := syscall.Exec(exe, []string{exe, "serve", "--data-dir", cfg.dataDir}, os.Environ()); execErr != nil {
+			slog.Error("reload relay", "error", execErr)
+		}
+	}()
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)

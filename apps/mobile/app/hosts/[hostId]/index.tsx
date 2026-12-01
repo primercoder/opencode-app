@@ -38,6 +38,7 @@ import {
   type BackgroundJob,
   type CommandInfo,
   type DirectoryCheck,
+  type DirectoryEntry,
   type DirectoryListing,
   type FormInfo,
   type InboxItem,
@@ -76,6 +77,7 @@ import {
   type SessionRefreshKind,
 } from "@/features/session/sync"
 import { SessionStreamController, STREAM_FRAME_MS } from "@/features/session/streamController"
+import { directoryInputSuffix, directoryQuery, matchDirectories } from "@/features/sessions/directoryInput"
 import { invalidateSessionIndex } from "@/features/sessions/useSessionIndex"
 import { visiblePrimaryAgents } from "@/lib/agents"
 import { appendVoiceText } from "@/features/voice/dictationText"
@@ -182,7 +184,9 @@ export default function WorkspaceScreen() {
   const [expandedDirs, setExpandedDirs] = useState<string[]>([])
   const [directoryError, setDirectoryError] = useState<string | null>(null)
   const [directoryCheck, setDirectoryCheck] = useState<DirectoryCheck | null>(null)
-  const [directoryChecking, setDirectoryChecking] = useState(false)
+  const [directoryMatches, setDirectoryMatches] = useState<DirectoryEntry[]>([])
+  const [directorySuggestionsOpen, setDirectorySuggestionsOpen] = useState(false)
+  const [composerFocused, setComposerFocused] = useState(false)
   const [directoryTreeOpen, setDirectoryTreeOpen] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [drawerDragging, setDrawerDragging] = useState(false)
@@ -1069,6 +1073,8 @@ export default function WorkspaceScreen() {
     setDirectoryError(null)
     setDirectoryCheck(null)
     setDirectoryInput("")
+    setDirectoryMatches([])
+    setDirectorySuggestionsOpen(false)
     setExpandedDirs([])
     setDirectoryTreeOpen(false)
     setTreeListings({})
@@ -1090,45 +1096,47 @@ export default function WorkspaceScreen() {
     }
   }, [hostId, projects, t])
 
-  // Debounced check so typing a path tells the user whether it exists without
-  // creating anything. Typed text is resolved under the home directory (the
-  // locked "~" prefix); a pasted absolute path is passed through as-is.
   useEffect(() => {
-    if (!projectOpen) return
-    const value = directoryInput.trim()
-    if (!value) {
-      setDirectoryCheck(null)
-      setDirectoryChecking(false)
-      return
-    }
-    const wire = value.startsWith("/") ? value : `~/${value}`
+    const query = directoryQuery(directoryInput)
+    if (!projectOpen || !query) return
     let cancelled = false
-    setDirectoryCheck(null)
-    setDirectoryChecking(true)
-    const timer = setTimeout(() => {
-      void (async () => {
-        try {
-          const runtime = await ensureConnection(hostId)
-          const result = await new OpencodeClient(runtime).checkDirectory(wire)
+    const timer = setTimeout(async () => {
+      try {
+        const client = new OpencodeClient(await ensureConnection(hostId))
+        if (cancelled) return
+        void client.checkDirectory(query.path).then((result) => {
           if (!cancelled) setDirectoryCheck(result)
-        } catch (cause) {
-          if (!cancelled) {
-            setDirectoryCheck({
-              valid: false,
-              directory: false,
-              error: describeError(cause, t),
-            })
-          }
-        } finally {
-          if (!cancelled) setDirectoryChecking(false)
+        }).catch(() => undefined)
+        if (directorySuggestionsOpen) {
+          const listing = await client.listDirectories(query.parent)
+          if (!cancelled) setDirectoryMatches(matchDirectories(listing.entries, query.fragment))
         }
-      })()
-    }, 320)
+      } catch {
+        // A missing parent or an older host leaves the suggestion list empty.
+      }
+    }, 200)
     return () => {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [directoryInput, hostId, projectOpen, t])
+  }, [directoryInput, directorySuggestionsOpen, hostId, projectOpen])
+
+  useEffect(() => {
+    if (!dirHome || !directoryInput.startsWith("/")) return
+    const normalized = directoryInputSuffix(directoryInput, dirHome)
+    if (normalized !== directoryInput) {
+      setDirectoryInput(normalized)
+      setDirectoryCheck(null)
+    }
+  }, [dirHome, directoryInput])
+
+  const updateDirectoryInput = (value: string, suggest: boolean) => {
+    const next = directoryInputSuffix(value, dirHome)
+    if (next !== directoryInput) setDirectoryCheck(null)
+    setDirectoryMatches([])
+    setDirectorySuggestionsOpen(suggest)
+    setDirectoryInput(next)
+  }
 
   useEffect(() => {
     if (params.new !== "1" || !ready) return
@@ -1203,11 +1211,10 @@ export default function WorkspaceScreen() {
         </Pressable>
       </View>
     )
-    if (!expanded) return row
     return (
       <View key={path || "__home__"}>
         {row}
-        {listing === undefined ? (
+        {expanded && (listing === undefined ? (
           loading ? (
             <Text style={[styles.sheetMuted, { marginLeft: (depth + 1) * 14 }]}>{t("loadingDirectory")}</Text>
           ) : null
@@ -1215,7 +1222,7 @@ export default function WorkspaceScreen() {
           <Text style={[styles.sheetMuted, { marginLeft: (depth + 1) * 14 }]}>{t("directoryEmpty")}</Text>
         ) : (
           children.map((entry) => renderDirRows(entry.path, entry.name, depth + 1))
-        )}
+        ))}
       </View>
     )
   }
@@ -1878,10 +1885,9 @@ export default function WorkspaceScreen() {
   return (
     <KeyboardAvoidingView
       style={[styles.screen, { paddingTop: insets.top }]}
-      // Android already resizes the window for the keyboard (adjustResize);
-      // adding "height" here compensates twice and lifts the whole session
-      // screen whenever a sheet input opens the keyboard.
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      behavior="padding"
+      // Keep the workspace stationary when a modal owns keyboard focus.
+      enabled={Platform.OS === "ios" || (composerFocused && !projectOpen)}
       keyboardVerticalOffset={0}
       {...drawerSwipe.panHandlers}
     >
@@ -2285,6 +2291,8 @@ export default function WorkspaceScreen() {
             <View style={styles.composerRow}>
               <TextInput
                 ref={inputRef}
+                onFocus={() => setComposerFocused(true)}
+                onBlur={() => setComposerFocused(false)}
                 editable={ready && !sending && !readOnly && voiceStage === "closed" && opencodeOnline !== false}
                 multiline
                 onChangeText={setDraft}
@@ -2448,6 +2456,8 @@ export default function WorkspaceScreen() {
             accessibilityLabel={t("homeDirectory")}
             accessibilityState={{ expanded: directoryTreeOpen }}
             onPress={() => {
+              setDirectorySuggestionsOpen(false)
+              setDirectoryMatches([])
               setDirectoryTreeOpen(!directoryTreeOpen)
               if (!directoryTreeOpen && !expandedDirs.includes("")) toggleDir("")
             }}
@@ -2459,18 +2469,14 @@ export default function WorkspaceScreen() {
             {/* Locked home prefix: the user types only the part after "~/",
                 so the target always stays under the home directory and the
                 prefix cannot be deleted by accident. */}
-            {!directoryInput.startsWith("/") ? <Text style={styles.directoryPrefix}>~/</Text> : null}
+            <Text style={styles.directoryPrefix}>~/</Text>
             <TextInput
               value={directoryInput}
-              // A pasted absolute or ~/ path is normalized into the suffix;
-              // the "~" itself is rendered by the locked prefix next to it.
               onChangeText={(value) => {
-                setDirectoryCheck(null)
-                setDirectoryInput(value.replace(/^~\/?/, ""))
+                setDirectoryTreeOpen(false)
+                updateDirectoryInput(value, true)
               }}
               accessibilityLabel={t("newSessionDirectory")}
-              placeholder={t("directoryPlaceholder")}
-              placeholderTextColor={colors.faint}
               autoCapitalize="none"
               autoCorrect={false}
               style={styles.directoryInput}
@@ -2479,13 +2485,13 @@ export default function WorkspaceScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("newSession")}
-            disabled={creating || !opencodeOnline || readOnly || directoryChecking || !directoryCheck?.valid || !directoryCheck.path}
+            disabled={creating || !opencodeOnline || readOnly || !directoryCheck?.valid || !directoryCheck.path}
             onPress={() => {
               if (directoryCheck?.valid && directoryCheck.path) void createSessionIn(directoryCheck.path)
             }}
             style={({ pressed }) => [
               styles.directoryAddButton,
-              (creating || !opencodeOnline || readOnly || directoryChecking || !directoryCheck?.valid || !directoryCheck.path) && { opacity: 0.35 },
+              (creating || !opencodeOnline || readOnly || !directoryCheck?.valid || !directoryCheck.path) && { opacity: 0.35 },
               pressed && { opacity: 0.6 },
             ]}
           >
@@ -2493,11 +2499,20 @@ export default function WorkspaceScreen() {
           </Pressable>
         </View>
 
-        {directoryChecking ? <Text style={styles.directoryHint}>{t("directoryChecking")}</Text> : null}
-        {directoryCheck?.valid === false ? (
-          <Text accessibilityLiveRegion="polite" style={[styles.directoryHint, { color: colors.danger }]}>
-            {t("directoryInvalid", { message: directoryCheck.error ?? t("directoryEmpty") })}
-          </Text>
+        {directorySuggestionsOpen && directoryMatches.length > 0 ? (
+          <View style={styles.directoryTree}>
+            {directoryMatches.map((entry) => (
+              <Pressable
+                key={entry.path}
+                accessibilityRole="button"
+                onPress={() => updateDirectoryInput(entry.relative.replace(/\\/g, "/"), false)}
+                style={({ pressed }) => [styles.directoryRow, pressed && { opacity: 0.6 }]}
+              >
+                <Icon name="folder" size={15} color={colors.muted} />
+                <Text style={styles.directoryRowText} numberOfLines={1}>{entry.relative}</Text>
+              </Pressable>
+            ))}
+          </View>
         ) : null}
         {directoryError ? (
           <Text style={[styles.directoryHint, { color: colors.danger }]}>{directoryError}</Text>

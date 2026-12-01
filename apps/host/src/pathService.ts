@@ -76,16 +76,22 @@ export class DirectoryError extends Error {
 /** Lists sub-directories only; files are not valid session locations. */
 export async function listDirectories(input: string, home = browseRoot()): Promise<DirectoryListing> {
   const { path, relative } = resolveUnderHome(input, home)
+  let canonical: string
+  let canonicalHome: string
   let info: Awaited<ReturnType<typeof stat>>
   try {
-    info = await stat(path)
-  } catch {
+    canonical = await realpath(path)
+    canonicalHome = await realpath(home)
+    if (relativeToHome(canonical, canonicalHome) === undefined) throw new DirectoryError("只能选择家目录内的目录")
+    info = await stat(canonical)
+  } catch (error) {
+    if (error instanceof DirectoryError) throw error
     throw new DirectoryError(`目录不存在：${path}`)
   }
   if (!info.isDirectory()) throw new DirectoryError(`不是目录：${path}`)
 
   const entries: DirectoryEntry[] = []
-  const dirents = await readdir(path, { withFileTypes: true })
+  const dirents = await readdir(canonical, { withFileTypes: true })
   for (const dirent of dirents) {
     if (dirent.name === "." || dirent.name === "..") continue
     if (!dirent.isDirectory() && !dirent.isSymbolicLink()) continue
@@ -93,7 +99,7 @@ export async function listDirectories(input: string, home = browseRoot()): Promi
     // A symlink may point outside home; skip it rather than expose it.
     const childRelative = relativeToHome(child, home)
     if (childRelative === undefined) continue
-    if (dirent.isSymbolicLink() && !(await linkStaysInside(child, home))) continue
+    if (dirent.isSymbolicLink() && !(await linkStaysInside(join(canonical, dirent.name), canonicalHome))) continue
     entries.push({ name: dirent.name, path: child, relative: childRelative })
   }
   entries.sort((left, right) => left.name.localeCompare(right.name, "en"))
