@@ -161,6 +161,11 @@ export function runningActivities(
   return activities
 }
 
+/** Uses the workspace's live state for the selected drawer row. */
+export function sessionBusyForDrawer(session: SessionInfo, selected: boolean, liveBusy?: boolean): boolean {
+  return selected && liveBusy !== undefined ? liveBusy : sessionBusy(session)
+}
+
 export type ContextUsage = {
   tokens: number
   limit?: number

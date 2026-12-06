@@ -5,8 +5,9 @@ import { Icon } from "@/components/Icon"
 import { IconButton } from "@/components/ui"
 import { useT } from "@/i18n"
 import { relativeTime } from "@/lib/time"
-import { sessionBusy, sessionUpdatedAt, type SessionInfo } from "@/opencode/client"
+import { sessionUpdatedAt, type SessionInfo } from "@/opencode/client"
 import { useSessionIndex, type SessionGroup } from "@/features/sessions/useSessionIndex"
+import { sessionBusyForDrawer } from "@/features/session/activity"
 import { usePreferences } from "@/stores/preferences"
 import { useTheme } from "@/theme"
 
@@ -18,6 +19,8 @@ export function SessionDrawer(props: {
   hostId: string
   hostName: string
   currentSessionId?: string
+  /** Live running state for the session currently shown by the workspace. */
+  currentSessionBusy?: boolean
   /** True while the host is reachable but opencode is down. */
   opencodeOffline?: boolean
   onClose: () => void
@@ -213,6 +216,7 @@ export function SessionDrawer(props: {
                   key={session.id}
                   session={session}
                   active={session.id === props.currentSessionId}
+                  currentSessionBusy={props.currentSessionBusy}
                   time={relativeTime(sessionUpdatedAt(session), language)}
                   onPress={() => {
                     props.onClose()
@@ -258,6 +262,7 @@ export function SessionDrawer(props: {
                           key={session.id}
                           session={session}
                           active={session.id === props.currentSessionId}
+                          currentSessionBusy={props.currentSessionBusy}
                           time={relativeTime(sessionUpdatedAt(session), language)}
                           onPress={() => {
                             props.onClose()
@@ -280,13 +285,14 @@ export function SessionDrawer(props: {
 function SessionRow(props: {
   session: SessionInfo
   active: boolean
+  currentSessionBusy?: boolean
   time: string
   onPress: () => void
   nested?: boolean
 }) {
   const { colors } = useTheme()
   const t = useT()
-  const busy = sessionBusy(props.session)
+  const busy = sessionBusyForDrawer(props.session, props.active, props.currentSessionBusy)
   return (
     <Pressable
       accessibilityRole="button"

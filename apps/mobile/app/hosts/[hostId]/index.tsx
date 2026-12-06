@@ -2437,6 +2437,7 @@ export default function WorkspaceScreen() {
         hostName={host.name}
         statusLabel={statusLabel}
         currentSessionId={sessionId}
+        currentSessionBusy={active}
         opencodeOffline={opencodeOnline === false}
         onClose={closeDrawer}
         onSelect={(next) => selectSession(next.id)}

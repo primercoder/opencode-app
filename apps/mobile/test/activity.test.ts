@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { SessionInfo, SessionMessage } from "../src/opencode/client.ts"
-import { markSessionStopped, runningActivities } from "../src/features/session/activity.ts"
+import { markSessionStopped, runningActivities, sessionBusyForDrawer } from "../src/features/session/activity.ts"
 
 const now = 1_000_000_000_000
 
@@ -93,5 +93,18 @@ describe("markSessionStopped", () => {
     )
     expect(value.outcome).toBe("cancelled")
     expect(value.time?.idle).toBe(now)
+  })
+})
+
+describe("session drawer state", () => {
+  test("uses the live workspace state for the selected session", () => {
+    const stale = { id: "ses_a", time: { busy: 0, idle: now } } as SessionInfo
+    expect(sessionBusyForDrawer(stale, true, true)).toBe(true)
+    expect(sessionBusyForDrawer(stale, true, false)).toBe(false)
+  })
+
+  test("keeps the server state for other sessions", () => {
+    const busy = { id: "ses_b", time: { busy: now, idle: now - 1 } } as SessionInfo
+    expect(sessionBusyForDrawer(busy, false, false)).toBe(true)
   })
 })
