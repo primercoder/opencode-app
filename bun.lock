@@ -11,7 +11,7 @@
     },
     "apps/host": {
       "name": "@ocremote/host",
-      "version": "0.1.6",
+      "version": "1.0.8",
       "bin": {
         "ocremote": "./src/index.ts",
       },
@@ -26,7 +26,7 @@
     },
     "apps/mobile": {
       "name": "@ocremote/mobile",
-      "version": "0.1.6",
+      "version": "1.0.8",
       "dependencies": {
         "@fugood/react-native-audio-pcm-stream": "1.1.4",
         "@ocremote/models": "workspace:*",
